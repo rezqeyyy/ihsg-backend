@@ -1,0 +1,13 @@
+candidate,CV_DA,chosen
+base | from 2012,0.7552691867124856,True
+base+us | from 2012,0.7573323743306961,False
+base+fxcom | from 2012,0.7568129145688485,False
+base+asia2 | from 2012,0.7614667412557606,False
+base+us+fxcom | from 2012,0.7583672980100695,False
+all | from 2012,0.758881429979488,False
+base | from 2010,0.7635232691334346,False
+base+us | from 2010,0.7609392898052693,False
+base+fxcom | from 2010,0.7630118010602306,False
+base+asia2 | from 2010,0.7604398092650311,False
+base+us+fxcom | from 2010,0.7655877886997523,False
+all | from 2010,0.7599176856069688,False

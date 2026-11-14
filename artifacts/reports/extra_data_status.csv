@@ -1,0 +1,14 @@
+key,ticker,status,file
+sp500,^GSPC,downloaded (4495 rows),SP500.csv
+nasdaq,^IXIC,downloaded (4495 rows),Nasdaq.csv
+vix,^VIX,downloaded (4497 rows),VIX.csv
+us10y,^TNX,downloaded (4493 rows),US10Y.csv
+usdidr,IDR=X,downloaded (4651 rows),USDIDR.csv
+dxy,DX-Y.NYB,downloaded (4496 rows),DXY.csv
+oil,CL=F,downloaded (4495 rows),Oil_WTI.csv
+gold,GC=F,downloaded (4495 rows),Gold.csv
+copper,HG=F,downloaded (4495 rows),Copper.csv
+asx,^AXJO,downloaded (4513 rows),ASX200.csv
+taiex,^TWII,downloaded (4363 rows),TAIEX.csv
+sti,^STI,downloaded (4468 rows),STI.csv
+klci,^KLSE,downloaded (4377 rows),KLCI.csv

@@ -1,13 +1,26 @@
 ,missing_before_drop,imputed_as_zero,rule
-eido_ret,3,90,no new U.S. session -> 0
+asx_gap,0,69,market closed on T -> 0
+copper_ret,0,99,no new session (U.S. / FX / commodity) -> 0
+dxy_ret,0,93,no new session (U.S. / FX / commodity) -> 0
+eido_ret,0,91,no new session (U.S. / FX / commodity) -> 0
+gold_ret,0,121,no new session (U.S. / FX / commodity) -> 0
 hangseng_gap,0,142,market closed on T -> 0
-idx_ret,3,91,no new U.S. session -> 0
-ihsg_lag1,2,0,warm-up rows dropped
-ihsg_lag2,3,0,warm-up rows dropped
-ihsg_lag3,4,0,warm-up rows dropped
-ihsg_rolling_mean_5,6,0,warm-up rows dropped
-ihsg_rolling_vol_10,11,0,warm-up rows dropped
+idx_ret,0,92,no new session (U.S. / FX / commodity) -> 0
+ihsg_lag1,0,0,warm-up rows dropped
+ihsg_lag2,0,0,warm-up rows dropped
+ihsg_lag3,0,0,warm-up rows dropped
+ihsg_rolling_mean_5,0,0,warm-up rows dropped
+ihsg_rolling_vol_10,0,0,warm-up rows dropped
+klci_gap,0,126,market closed on T -> 0
 kospi_gap,0,153,market closed on T -> 0
+nasdaq_ret,0,91,no new session (U.S. / FX / commodity) -> 0
 nikkei_gap,0,195,market closed on T -> 0
+oil_ret,0,93,no new session (U.S. / FX / commodity) -> 0
 shanghai_gap,0,212,market closed on T -> 0
-y,1,0,row dropped
+sp500_ret,0,91,no new session (U.S. / FX / commodity) -> 0
+sti_gap,0,60,market closed on T -> 0
+taiex_gap,0,193,market closed on T -> 0
+us10y_ret,0,116,no new session (U.S. / FX / commodity) -> 0
+usdidr_ret,0,81,no new session (U.S. / FX / commodity) -> 0
+vix_ret,0,91,no new session (U.S. / FX / commodity) -> 0
+y,0,0,row dropped

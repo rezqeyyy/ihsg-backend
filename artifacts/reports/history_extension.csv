@@ -1,0 +1,8 @@
+key,csv_start,status,new_start
+ihsg,2012-01-02,+492 older rows,2010-01-04
+nikkei,2012-01-04,+488 older rows,2010-01-04
+kospi,2012-01-02,+498 older rows,2010-01-04
+hangseng,2012-01-03,+495 older rows,2010-01-04
+shanghai,2012-01-04,+485 older rows,2010-01-04
+eido,2012-01-03,+418 older rows,2010-05-07
+idx,2012-01-03,+504 older rows,2010-01-04

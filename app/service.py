@@ -7,7 +7,7 @@ It reads the artefacts written by the Colab notebook (section 7):
         metadata.json
         models/deploy_Ensemble.joblib (+ deploy_RandomForest / deploy_XGBoost)
         reports/*.csv
-        data/*.csv          (the 7 price files)
+        data/*.csv          (the 7 price files + the optional extra variables, e.g. SP500.csv, USDIDR.csv)
 
 and reuses ihsg_core.py, the same module the notebook used for training, so
 features are computed by identical code in training and in the website.
@@ -112,6 +112,11 @@ class Store:
                 f"{meta_path} not found. Copy the WHOLE folder 'ihsg_opening_estimator' from Google Drive "
                 f"(metadata.json, models/, reports/, data/) into {self.dir} (see README).")
         self.meta = json.loads(meta_path.read_text())
+        # The notebook (Section 2c) may have chosen extra variables and a longer training history.
+        # Older metadata files have no "features" key -> the proposal's 11 features are used.
+        core.set_features(self.meta.get("features") or core.BASE_FEATURES)
+        if self.meta.get("train_start"):
+            core.set_train_start(self.meta["train_start"])
         self.models, self.model_errors = {}, {}
         # By default only the main model (the ensemble) is loaded: it already contains RF and XGBoost,
         # and loading the single models too would triple the memory use (Render free = 512 MB).
@@ -136,6 +141,15 @@ class Store:
             csv_frames = core.load_from_csv(data_dir)
         except FileNotFoundError as e:
             raise ArtifactsMissing(f"Price CSV files not found in {self.dir / 'data'}. {e}") from e
+        # keep only the instruments the model needs (less memory, fewer downloads in live mode)
+        needed = {"ihsg"} | {k for k in core.INSTRUMENTS if not core.INSTRUMENTS[k].get("optional")} \
+            | {core.feature_key(f) for f in core.FEATURES}
+        missing = sorted(k for k in needed if k not in csv_frames)
+        if missing:
+            raise ArtifactsMissing(
+                f"The model uses {missing} but their CSV files are not in {data_dir}. Copy the whole data/ folder "
+                f"written by the notebook (it contains the extra variables too).")
+        csv_frames = {k: v for k, v in csv_frames.items() if k in needed}
         # The CSVs end where the dataset was downloaded. Every day after that is downloaded by the
         # sync job and kept in the database (table `prices`), so a restart does not lose those days.
         self.csv_last = {k: (v.index.max() if len(v) else pd.Timestamp("1900-01-01")) for k, v in csv_frames.items()}
@@ -188,6 +202,10 @@ class Store:
             "deploy_refit": self.meta.get("deploy_refit"),
             "n_trials": self.meta.get("n_trials"),
             "cv_rmse": self.meta.get("cv_rmse"),
+            "feature_set": self.meta.get("feature_set", "base"),
+            "train_start": self.meta.get("train_start", core.PROPOSAL_TRAIN_START),
+            "n_features": len(core.FEATURES),
+            "extra_features": [f for f in core.FEATURES if f not in core.BASE_FEATURES],
             "intervals": self.meta.get("intervals"),
             "best_params": self.meta.get("best_params"),
             "ensemble": self.meta.get("ensemble"),
@@ -201,7 +219,7 @@ class Store:
                          for f in core.FEATURES],
             "premarket_features": core.PREMARKET_FEATURES,
             "instruments": {k: {"ticker": v["ticker"], "label": v["label"], "role": v["role"]}
-                            for k, v in core.INSTRUMENTS.items()},
+                            for k, v in core.INSTRUMENTS.items() if k in self.frames},
             "disclaimer": core.DISCLAIMER,
         })
 
@@ -223,26 +241,36 @@ class Store:
         p["timeline"] = self._timeline(p)
         return clean_json(p)
 
+    # when each pre-market signal becomes known (WIB) and where it comes from
+    TIMELINE = {
+        "eido_ret": ("04:00", "EIDO", "New York close"), "idx_ret": ("04:00", "IDX ETF", "New York close"),
+        "sp500_ret": ("04:00", "S&P 500", "New York close"), "nasdaq_ret": ("04:00", "Nasdaq", "New York close"),
+        "vix_ret": ("04:00", "VIX", "New York close"), "us10y_ret": ("04:00", "US 10Y yield", "New York close"),
+        "usdidr_ret": ("05:00", "USD/IDR", "FX day close"), "dxy_ret": ("05:00", "DXY", "FX day close"),
+        "oil_ret": ("05:00", "Oil (WTI)", "CME day close"), "gold_ret": ("05:00", "Gold", "CME day close"),
+        "copper_ret": ("05:00", "Copper", "CME day close"),
+        "asx_gap": ("07:00", "ASX 200", "Sydney open"),
+        "nikkei_gap": ("07:00", "Nikkei 225", "Tokyo open"), "kospi_gap": ("07:00", "KOSPI", "Seoul open"),
+        "taiex_gap": ("08:00", "TAIEX", "Taipei open"), "sti_gap": ("08:00", "STI", "Singapore open"),
+        "klci_gap": ("08:00", "KLCI", "Kuala Lumpur open"),
+        "hangseng_gap": ("08:30", "Hang Seng", "Hong Kong open"), "shanghai_gap": ("08:30", "Shanghai", "Shanghai open"),
+    }
+
     def _timeline(self, p: dict) -> list[dict]:
+        """Pre-market signals in the order they become known (only the features the model uses)."""
         f = p["features"]
         closed = {w.split(":")[0] for w in p.get("warnings", [])}
-        etf_day = p.get("etf_session", {})
-        asia_day = p.get("asia_session", {})
-        rows = [
-            {"time": "04:00", "key": "eido_ret", "label": "EIDO", "venue": "New York close",
-             "value": f["eido_ret"], "session": etf_day.get("eido")},
-            {"time": "04:00", "key": "idx_ret", "label": "IDX ETF", "venue": "New York close",
-             "value": f["idx_ret"], "session": etf_day.get("idx")},
-            {"time": "07:00", "key": "nikkei_gap", "label": "Nikkei 225", "venue": "Tokyo open",
-             "value": f["nikkei_gap"], "session": asia_day.get("nikkei"), "closed": "Nikkei 225" in closed},
-            {"time": "07:00", "key": "kospi_gap", "label": "KOSPI", "venue": "Seoul open",
-             "value": f["kospi_gap"], "session": asia_day.get("kospi"), "closed": "KOSPI" in closed},
-            {"time": "08:30", "key": "hangseng_gap", "label": "Hang Seng", "venue": "Hong Kong open",
-             "value": f["hangseng_gap"], "session": asia_day.get("hangseng"), "closed": "Hang Seng" in closed},
-            {"time": "08:30", "key": "shanghai_gap", "label": "Shanghai", "venue": "Shanghai open",
-             "value": f["shanghai_gap"], "session": asia_day.get("shanghai"), "closed": "Shanghai Composite" in closed},
-        ]
-        return rows
+        sessions = {**p.get("etf_session", {}), **p.get("asia_session", {})}
+        rows = []
+        for key in core.PREMARKET_FEATURES:
+            if key not in self.TIMELINE or key not in f:
+                continue
+            time_, label, venue = self.TIMELINE[key]
+            inst = core.feature_key(key)
+            rows.append({"time": time_, "key": key, "label": label, "venue": venue, "value": f[key],
+                         "session": sessions.get(inst),
+                         "closed": key.endswith("_gap") and core.INSTRUMENTS[inst]["label"] in closed})
+        return sorted(rows, key=lambda r: r["time"])
 
     def estimate(self, target_date: str | None = None, model: str | None = None) -> dict:
         name, m = self._model(model)
@@ -337,6 +365,32 @@ class Store:
                 "best_hyperparameters": frame_records(self.report("best_hyperparameters.csv")),
                 "test_series": series}
 
+    # ------------------------------------------------------------- accuracy
+    def accuracy(self) -> dict:
+        """Plain-language accuracy (notebook Sections 2c and 5b-5e)."""
+        acc = self.report("accuracy_summary.csv")
+        if acc is not None and acc.columns[0].startswith("Unnamed"):
+            acc = acc.rename(columns={acc.columns[0]: "model"})
+        eq = self.report("backtest_equity.csv")
+        return {"champion": self.champion,
+                "summary": frame_records(acc),
+                "strong_signals": frame_records(self.report("strong_signal_accuracy.csv")),
+                "ablation": frame_records(self.report("ablation_study.csv")),
+                "classification": frame_records(self.report("classification_comparison.csv")),
+                "backtest_stats": frame_records(self.report("backtest_stats.csv")),
+                "backtest_equity": frame_records(eq.rename(columns={"Date": "date"}) if eq is not None else None),
+                "feature_set": self.meta.get("feature_set", "base"),
+                "train_start": self.meta.get("train_start", core.PROPOSAL_TRAIN_START),
+                "n_features": len(core.FEATURES)}
+
+    # ------------------------------------------------------------- business
+    def business(self) -> dict:
+        """Pricing tiers and the 3-year projection (notebook Section 8c; planning assumptions)."""
+        return {"pricing": frame_records(self.report("business_pricing.csv")),
+                "projection": frame_records(self.report("business_projection.csv")),
+                "prices": self.meta.get("business", {"individual_rm": 50, "corporate_base_rm": 1000,
+                                                     "corporate_per_user_rm": 10})}
+
     # --------------------------------------------------------- data quality
     def data_quality(self) -> dict:
         names = {"table_3_2": "table_3_2_flagged_share.csv", "raw_quality": "cleaning_0_raw_quality.csv",
@@ -344,7 +398,8 @@ class Store:
                  "missing_after_alignment": "cleaning_3_missing_after_alignment.csv",
                  "leakage_tests": "leakage_tests.csv", "etf_liquidity": "etf_liquidity.csv",
                  "verification_result": "verification_result.csv",
-                 "verification_sample": "verification_sample.csv"}
+                 "verification_sample": "verification_sample.csv",
+                 "system_tests": "system_tests.csv", "extra_data": "extra_data_status.csv"}
         out = {}
         for k, n in names.items():
             df = self.report(n)

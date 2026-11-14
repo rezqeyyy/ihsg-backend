@@ -1,0 +1,4 @@
+year,individual,companies,users_per_company,revenue_individual_rm,revenue_corporate_rm,revenue_rm,cost_rm,profit_rm
+Year 1,100,3,50,60000,54000,114000,63600,50400
+Year 2,300,8,60,180000,153600,333600,63600,270000
+Year 3,800,15,80,480000,324000,804000,63600,740400

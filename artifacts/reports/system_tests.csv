@@ -1,0 +1,17 @@
+no,scenario,input,expected,actual,status
+1,Estimasi sesi normal (replay),2026-06-26,semua output terisi dan berupa angka,"open 5,990.05, direction DOWN",PASS
+2,Rentang 95% konsisten,2026-06-26,batas bawah <= estimasi <= batas atas,"5,962.5 <= 5,990.1 <= 6,024.6",PASS
+3,Skor sentimen dalam batas,2026-06-26,0 <= skor <= 100,27.7,PASS
+4,Bursa Asia libur pada hari T,tanggal libur dari data,peringatan muncul dan gap = 0,"2025-11-24: nikkei closed, warnings 1",PASS
+5,Tanggal tanpa histori cukup,sesi ke-3 dalam data,ditolak dengan pesan yang jelas (ValueError),"ValueError: Cannot build features for 2010-01-06: missing ['eido_ret', 'ihsg_lag2', 'ihsg_la",PASS
+6,Hasil konsisten (deterministik),tanggal sama dua kali,estimasi identik,"5,990.0522 vs 5,990.0522",PASS
+7,Mode replay menampilkan nilai aktual,2026-06-26,actual_open tersedia untuk tanggal lampau,"actual 6,010.34",PASS
+8,Jadwal sesi: Sabtu,Sabtu 2025-11-15 10:00,sesi berikutnya Senin 2025-11-17,2025-11-17,PASS
+9,Jadwal sesi: setelah 09:00,Selasa 2025-11-18 10:00,sesi berikutnya Rabu 2025-11-19,2025-11-19,PASS
+10,Jadwal sesi: sebelum 09:00,Selasa 2025-11-18 08:00,sesi hari itu juga,2025-11-18,PASS
+11,Membaca berbagai format CSV,yfinance baru & Investing.com (;),harga terbaca sama,"yfinance: [7323.6, 7279.1] | investing: [7323.6, 7279.1]",PASS
+12,File model bisa dimuat dan dipakai,deploy_Ensemble.joblib,5 prediksi berupa angka,"shape (5,)",PASS
+13,Simulator skenario dengan input ekstrem,EIDO & IDX +5%,estimasi tetap berupa angka,"EIDO/IDX +5% -> 5,995.15",PASS
+14,Variabel tambahan tidak tersedia,hanya 7 CSV proposal,"data tetap terbaca, grup tambahan dilewati",7 instruments loaded,PASS
+15,File wajib hilang,IHSG.csv tidak ada,ditolak dengan daftar file yang hilang,Missing CSV files:,PASS
+16,Uji kebocoran data (2b),6 uji otomatis,semua PASS,9/9 passed,PASS

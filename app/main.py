@@ -54,9 +54,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="IHSG Opening Estimator API",
-    description="Estimates the IHSG opening value from pre-market signals of Asian indices and "
-                "U.S.-listed Indonesia ETFs (Random Forest & XGBoost ensemble).",
-    version="1.0.0",
+    description="Estimates the IHSG opening value from pre-market signals of Asian indices, "
+                "U.S.-listed Indonesia ETFs and (optionally) U.S. market, currency, commodity and other "
+                "Asian-market variables (Random Forest & XGBoost ensemble).",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -159,6 +160,19 @@ def simulate(req: SimulateRequest):
 @app.get("/api/performance")
 def performance(config: Literal["A", "B", "C"] = "A"):
     return store().performance(config)
+
+
+@app.get("/api/accuracy")
+def accuracy():
+    """Accuracy in plain language: direction, inside-range, error in points, strong signals,
+    ablation (extra variables), classification comparison, theoretical back-test."""
+    return store().accuracy()
+
+
+@app.get("/api/business")
+def business():
+    """Business model: pricing tiers and 3-year projection (planning assumptions)."""
+    return store().business()
 
 
 @app.get("/api/data-quality")

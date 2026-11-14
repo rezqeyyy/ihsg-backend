@@ -1,15 +1,28 @@
 series,ADF,p_value,stationary (p < 0.05)
-IHSG close (level),-1.488,0.5396,False
-EIDO close (level),-3.61,0.0056,True
-nikkei_gap,-56.213,0.0,True
-kospi_gap,-22.467,0.0,True
-hangseng_gap,-31.732,0.0,True
-shanghai_gap,-6.51,0.0,True
-eido_ret,-17.513,0.0,True
-idx_ret,-13.801,0.0,True
-ihsg_lag1,-39.044,0.0,True
+IHSG close (level),-1.726,0.4175,False
+EIDO close (level),-3.997,0.0014,True
+nikkei_gap,-56.235,0.0,True
+kospi_gap,-22.464,0.0,True
+hangseng_gap,-31.758,0.0,True
+shanghai_gap,-6.514,0.0,True
+eido_ret,-13.792,0.0,True
+idx_ret,-13.843,0.0,True
+sp500_ret,-11.837,0.0,True
+nasdaq_ret,-11.925,0.0,True
+vix_ret,-22.809,0.0,True
+us10y_ret,-54.585,0.0,True
+usdidr_ret,-10.618,0.0,True
+dxy_ret,-53.892,0.0,True
+oil_ret,-8.828,0.0,True
+gold_ret,-56.709,0.0,True
+copper_ret,-39.931,0.0,True
+asx_gap,-20.429,0.0,True
+taiex_gap,-18.904,0.0,True
+sti_gap,-12.849,0.0,True
+klci_gap,-12.413,0.0,True
+ihsg_lag1,-39.025,0.0,True
 ihsg_lag2,-39.045,0.0,True
-ihsg_lag3,-39.039,0.0,True
-ihsg_rolling_mean_5,-9.625,0.0,True
-ihsg_rolling_vol_10,-5.884,0.0,True
-target y,-7.474,0.0,True
+ihsg_lag3,-39.044,0.0,True
+ihsg_rolling_mean_5,-9.649,0.0,True
+ihsg_rolling_vol_10,-5.894,0.0,True
+target y,-7.475,0.0,True

@@ -1,0 +1,4 @@
+tier,price,who,includes,price_idr_month
+Free,RM 0,anyone (marketing),"estimate shown after 09:00 WIB (delayed), accuracy page",Rp 0
+Individual,RM 50 / month,"retail investors, independent remisiers","08:35 WIB estimate, range, drivers, simulator, alerts","Rp 195,000"
+Corporate,"RM 1,000 + RM 10 / user / month","securities firms, fund managers","all Individual features, team accounts, API access, history export","Rp 3,900,000 + Rp 39,000/user"
