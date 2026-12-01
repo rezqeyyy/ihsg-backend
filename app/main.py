@@ -316,6 +316,12 @@ def billing_plans():
     return billing.plan_catalogue(_meta())
 
 
+@app.get("/api/billing/quote")
+def billing_quote(request: Request, plan: str, seats: int = 0):
+    """Price of a plan for this user right now: new / renew / upgrade (with credit), or 400 for a downgrade."""
+    return bill(billing.quote, require_user(request), plan, seats, _meta())
+
+
 @app.post("/api/billing/checkout")
 def billing_checkout(req: CheckoutRequest, request: Request):
     return bill(billing.create_checkout, require_user(request), req.plan, req.seats, req.org_name, _meta())
@@ -329,7 +335,7 @@ def billing_checkout_get(payment_id: str, request: Request):
 @app.post("/api/billing/checkout/{payment_id}/pay")
 def billing_pay(payment_id: str, req: PayRequest, request: Request):
     """Demo payment (IHSG_PAYMENT_MODE=demo): no money moves; activates the subscription for 30 days."""
-    return bill(billing.confirm_payment, require_user(request), payment_id, req.method)
+    return bill(billing.confirm_payment, require_user(request), payment_id, req.method, _meta())
 
 
 @app.post("/api/billing/cancel")

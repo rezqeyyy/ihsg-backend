@@ -103,7 +103,14 @@ _TABLES = [
         cancel_at_period_end INTEGER, updated_at TEXT)""",
     """CREATE TABLE IF NOT EXISTS payments (
         id TEXT PRIMARY KEY, user_id TEXT, subscription_id TEXT, plan TEXT, seats INTEGER, org_name TEXT,
-        amount_rm DOUBLE PRECISION, method TEXT, status TEXT, reference TEXT, created_at TEXT, paid_at TEXT)""",
+        amount_rm DOUBLE PRECISION, method TEXT, status TEXT, reference TEXT, created_at TEXT, paid_at TEXT,
+        kind TEXT, list_price_rm DOUBLE PRECISION, credit_rm DOUBLE PRECISION)""",
+]
+# columns added after the first release (plan changes); added to older databases on start
+_MIGRATIONS = [
+    ("payments", "kind", "TEXT"),
+    ("payments", "list_price_rm", "DOUBLE PRECISION"),
+    ("payments", "credit_rm", "DOUBLE PRECISION"),
 ]
 _ready = False
 
@@ -115,6 +122,12 @@ def _db():
         for sql in _TABLES:
             c.run(sql)
         c.c.commit()
+        for table, col, typ in _MIGRATIONS:
+            try:
+                c.run(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+                c.c.commit()
+            except Exception:   # column already there
+                c.c.rollback()
         _ready = True
     return c
 
@@ -281,35 +294,99 @@ def account(user: dict) -> dict:
             s = _latest_sub(c, "org", org["id"])
             members = c.rows("SELECT email, role, added_at FROM org_members WHERE org_id = ? ORDER BY added_at", (org["id"],))
             org_out = {"id": org["id"], "name": org["name"], "subscription": s, "members": members}
-        pays = c.rows("SELECT id, plan, seats, org_name, amount_rm, method, status, reference, created_at, paid_at "
+        pays = c.rows("SELECT id, plan, seats, org_name, amount_rm, list_price_rm, credit_rm, kind, method, status, "
+                      "reference, created_at, paid_at "
                       "FROM payments WHERE user_id = ? ORDER BY created_at DESC", (user["id"],))
     return svc.clean_json({"user": _public_user(user), "entitlement": entitlement(user),
                            "subscription": own, "organization": org_out, "payments": pays,
                            "payment_mode": PAYMENT_MODE})
 
 
-def create_checkout(user: dict, plan: str, seats: int = 0, org_name: str = "", meta: dict | None = None) -> dict:
+RANK = {"free": 0, "individual": 1, "corporate": 2}
+
+
+def _holding(c, user: dict) -> dict | None:
+    """The active subscription this user pays for (own individual, or the company they own), if any."""
+    own = _latest_sub(c, "user", user["id"])
+    if own and own["status"] == "active":
+        return own
+    org = _owned_org(c, user["id"])
+    if org:
+        s = _latest_sub(c, "org", org["id"])
+        if s and s["status"] == "active":
+            return s
+    return None
+
+
+def _quote(c, user: dict, plan: str, seats: int, meta: dict | None) -> dict:
+    """Price of a checkout, given what the user already has.
+
+    new      - no active paid plan: full price, 30 days from payment
+    renew    - same plan (and same seats): full price, adds 30 days to the current end date
+    upgrade  - Individual -> Corporate, or more Corporate seats: the new plan starts at once for 30 days;
+               the unused part of the current period is credited (amount paid x days left / 30)
+    Downgrades (Corporate -> Individual, fewer seats) are refused while the plan is active: cancel the
+    renewal and choose the smaller plan after the period ends.
+    """
     if plan not in ("individual", "corporate"):
         raise BillingError("Choose the individual or the corporate plan.")
-    org_name = (org_name or "").strip()
     if plan == "corporate":
         seats = int(seats or 0)
         if not MIN_SEATS <= seats <= MAX_SEATS:
             raise BillingError(f"The corporate plan needs between {MIN_SEATS} and {MAX_SEATS} users.")
-        with _db() as c:
-            org = _owned_org(c, user["id"])
-        if not org and not org_name:
-            raise BillingError("Please enter the company name.")
     else:
         seats = 1
-    amount = price_for(plan, seats, meta)
-    pay = {"id": _id("pay"), "user_id": user["id"], "plan": plan, "seats": seats, "org_name": org_name[:120],
-           "amount_rm": amount, "status": "pending", "created_at": _iso(_now())}
+    list_price = price_for(plan, seats, meta)
+    cur = _holding(c, user)
+    out = {"plan": plan, "seats": seats, "list_price_rm": list_price, "credit_rm": 0.0, "credit_days": 0,
+           "amount_rm": list_price, "kind": "new", "from_plan": None, "from_seats": None,
+           "period_end": None}
+    if not cur:
+        ent = entitlement(user)
+        if ent["source"] == "org" and ent.get("role") == "member":
+            raise BillingError(f"Your access is already paid for by {ent['org']}. "
+                               "Ask the company account owner to change the plan.")
+        out["period_end"] = _iso(_now() + timedelta(days=PERIOD_DAYS))
+        return out
+
+    out["from_plan"], out["from_seats"] = cur["plan"], int(cur["seats"] or 1)
+    if RANK[plan] < RANK[cur["plan"]] or (plan == cur["plan"] == "corporate" and seats < out["from_seats"]):
+        raise BillingError("Downgrading is not possible while your plan is active. Cancel the renewal on the "
+                           "Account page and choose the smaller plan after the current period ends.")
+    end = datetime.fromisoformat(cur["current_period_end"])
+    if plan == cur["plan"] and seats == out["from_seats"]:
+        out["kind"] = "renew"
+        out["period_end"] = _iso(end + timedelta(days=PERIOD_DAYS))
+        return out
+    # upgrade: credit the unused time of what was paid
+    left = max(0.0, (end - _now()).total_seconds())
+    credit = round(float(cur["amount_rm"] or 0) * left / (PERIOD_DAYS * 86400), 2)
+    credit = min(credit, list_price)
+    out.update(kind="upgrade", credit_rm=credit, credit_days=int(left // 86400),
+               amount_rm=round(list_price - credit, 2), period_end=_iso(_now() + timedelta(days=PERIOD_DAYS)))
+    return out
+
+
+def quote(user: dict, plan: str, seats: int = 0, meta: dict | None = None) -> dict:
     with _db() as c:
-        c.run("INSERT INTO payments (id, user_id, plan, seats, org_name, amount_rm, status, created_at) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-              (pay["id"], pay["user_id"], plan, seats, pay["org_name"], amount, "pending", pay["created_at"]))
-    return {"payment": pay, "payment_mode": PAYMENT_MODE}
+        return svc.clean_json(_quote(c, user, plan, seats, meta))
+
+
+def create_checkout(user: dict, plan: str, seats: int = 0, org_name: str = "", meta: dict | None = None) -> dict:
+    org_name = (org_name or "").strip()
+    with _db() as c:
+        q = _quote(c, user, plan, seats, meta)
+        if q["plan"] == "corporate" and not _owned_org(c, user["id"]) and not org_name:
+            raise BillingError("Please enter the company name.")
+    pay = {"id": _id("pay"), "user_id": user["id"], "plan": q["plan"], "seats": q["seats"], "org_name": org_name[:120],
+           "amount_rm": q["amount_rm"], "list_price_rm": q["list_price_rm"], "credit_rm": q["credit_rm"],
+           "kind": q["kind"], "status": "pending", "created_at": _iso(_now())}
+    with _db() as c:
+        c.run("INSERT INTO payments (id, user_id, plan, seats, org_name, amount_rm, list_price_rm, credit_rm, kind, "
+              "status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              (pay["id"], pay["user_id"], pay["plan"], pay["seats"], pay["org_name"], pay["amount_rm"],
+               pay["list_price_rm"], pay["credit_rm"], pay["kind"], "pending", pay["created_at"]))
+    return svc.clean_json({"payment": pay, "quote": q, "payment_mode": PAYMENT_MODE})
 
 
 def get_payment(user: dict, payment_id: str) -> dict:
@@ -320,7 +397,7 @@ def get_payment(user: dict, payment_id: str) -> dict:
     return svc.clean_json({"payment": rows[0], "payment_mode": PAYMENT_MODE})
 
 
-def confirm_payment(user: dict, payment_id: str, method: str) -> dict:
+def confirm_payment(user: dict, payment_id: str, method: str, meta: dict | None = None) -> dict:
     """Demo gateway: mark the payment as paid and activate / extend the subscription."""
     if PAYMENT_MODE != "demo":
         raise BillingError("Payments are confirmed by the payment gateway, not by this endpoint.")
@@ -334,6 +411,21 @@ def confirm_payment(user: dict, payment_id: str, method: str) -> dict:
         pay = rows[0]
         if pay["status"] == "paid":
             raise BillingError("This payment has already been paid.")
+        # the situation may have changed since the order was made (another payment, period ended...):
+        # re-check the kind of change; the amount stays as quoted, valid for one hour
+        q = _quote(c, user, pay["plan"], pay["seats"], meta)
+        age = (now - datetime.fromisoformat(pay["created_at"])).total_seconds()
+        if q["kind"] != (pay.get("kind") or q["kind"]) or age > 3600:
+            c.run("UPDATE payments SET status = 'failed' WHERE id = ?", (payment_id,))
+            c.c.commit()
+            raise BillingError("This order is out of date (your plan changed or it is older than one hour). "
+                               "Please choose the plan again.")
+        if pay.get("list_price_rm") is not None:
+            q["list_price_rm"] = float(pay["list_price_rm"])
+        old = _holding(c, user)
+        if q["kind"] == "upgrade" and old:
+            c.run("UPDATE subscriptions SET status = 'replaced', current_period_end = ?, updated_at = ? WHERE id = ?",
+                  (_iso(now), _iso(now), old["id"]))
         if pay["plan"] == "corporate":
             org = _owned_org(c, user["id"])
             if not org:
@@ -347,18 +439,19 @@ def confirm_payment(user: dict, payment_id: str, method: str) -> dict:
         else:
             owner_type, owner_id = "user", user["id"]
         cur = _latest_sub(c, owner_type, owner_id)
-        if cur and cur["status"] == "active":
-            # renewal / upgrade: extend from the current period end, new seat count applies now
-            start = datetime.fromisoformat(cur["current_period_end"])
-            end = start + timedelta(days=PERIOD_DAYS)
-            c.run("UPDATE subscriptions SET current_period_end = ?, seats = ?, amount_rm = ?, cancel_at_period_end = 0, "
-                  "updated_at = ? WHERE id = ?", (_iso(end), pay["seats"], pay["amount_rm"], _iso(now), cur["id"]))
+        if q["kind"] == "renew" and cur and cur["status"] == "active":
+            # renewal: 30 more days from the current period end
+            end = datetime.fromisoformat(cur["current_period_end"]) + timedelta(days=PERIOD_DAYS)
+            c.run("UPDATE subscriptions SET current_period_end = ?, amount_rm = ?, cancel_at_period_end = 0, "
+                  "updated_at = ? WHERE id = ?", (_iso(end), pay["amount_rm"], _iso(now), cur["id"]))
             sub_id = cur["id"]
         else:
+            # new plan or upgrade: a fresh 30-day period from now (amount_rm = the full price of the plan,
+            # used to value unused days at the next upgrade)
             sub_id = _id("sub")
             c.run("INSERT INTO subscriptions (id, owner_type, owner_id, plan, seats, amount_rm, status, started_at, "
                   "current_period_end, cancel_at_period_end, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                  (sub_id, owner_type, owner_id, pay["plan"], pay["seats"], pay["amount_rm"], "active", _iso(now),
+                  (sub_id, owner_type, owner_id, pay["plan"], pay["seats"], q["list_price_rm"], "active", _iso(now),
                    _iso(now + timedelta(days=PERIOD_DAYS)), 0, _iso(now)))
         ref = f"DEMO-{now:%Y%m%d}-{secrets.token_hex(3).upper()}"
         c.run("UPDATE payments SET status = 'paid', method = ?, reference = ?, paid_at = ?, subscription_id = ? WHERE id = ?",
