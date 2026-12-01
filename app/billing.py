@@ -268,20 +268,24 @@ def _member_orgs(c, email: str) -> list[dict]:
 
 
 def entitlement(user: dict | None) -> dict:
-    """What the user may see: plan in force and where it comes from."""
+    """What the user may see: the highest plan in force (Corporate > Individual > Free) and where it comes from.
+
+    A user can hold more than one at once (e.g. an Individual plan bought before upgrading with an older
+    version, or an Individual plan while also being added to a company); the bigger plan always wins.
+    """
     if not user:
         return {"plan": "free", "source": None, "paid": False}
     with _db() as c:
-        own = _latest_sub(c, "user", user["id"])
-        if own and own["status"] == "active":
-            return {"plan": "individual", "source": "own", "paid": True, "until": own["current_period_end"]}
-        for org in _member_orgs(c, user["email"]):
+        for org in sorted(_member_orgs(c, user["email"]), key=lambda o: o["role"] != "owner"):
             s = _latest_sub(c, "org", org["id"])
             if s and s["status"] == "active":
                 n = c.rows("SELECT COUNT(*) AS n FROM org_members WHERE org_id = ?", (org["id"],))[0]["n"]
                 if n <= s["seats"] or org["role"] == "owner":
                     return {"plan": "corporate", "source": "org", "org": org["name"], "org_id": org["id"],
                             "role": org["role"], "paid": True, "until": s["current_period_end"]}
+        own = _latest_sub(c, "user", user["id"])
+        if own and own["status"] == "active":
+            return {"plan": "individual", "source": "own", "paid": True, "until": own["current_period_end"]}
     return {"plan": "free", "source": None, "paid": False}
 
 
@@ -306,15 +310,15 @@ RANK = {"free": 0, "individual": 1, "corporate": 2}
 
 
 def _holding(c, user: dict) -> dict | None:
-    """The active subscription this user pays for (own individual, or the company they own), if any."""
-    own = _latest_sub(c, "user", user["id"])
-    if own and own["status"] == "active":
-        return own
+    """The active subscription this user pays for, biggest first: the company they own, then their own Individual."""
     org = _owned_org(c, user["id"])
     if org:
         s = _latest_sub(c, "org", org["id"])
         if s and s["status"] == "active":
             return s
+    own = _latest_sub(c, "user", user["id"])
+    if own and own["status"] == "active":
+        return own
     return None
 
 
