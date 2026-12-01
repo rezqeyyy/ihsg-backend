@@ -17,6 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from . import billing
 from .service import ArtifactsMissing, Store
 
 logging.basicConfig(level=logging.INFO)
@@ -57,7 +58,7 @@ app = FastAPI(
     description="Estimates the IHSG opening value from pre-market signals of Asian indices, "
                 "U.S.-listed Indonesia ETFs and (optionally) U.S. market, currency, commodity and other "
                 "Asian-market variables (Random Forest & XGBoost ensemble).",
-    version="1.1.0",
+    version="1.2.0",
     lifespan=lifespan,
 )
 
@@ -107,6 +108,49 @@ def run(fn, *a, **k):
         raise HTTPException(404, f"No IHSG session found for {e}") from e
 
 
+# ---------------------------------------------------------------------------
+# who is asking: logged-in user (Authorization: Bearer <token>) and the plan in force
+# ---------------------------------------------------------------------------
+def _token(request: Request) -> str | None:
+    h = request.headers.get("authorization", "")
+    return h[7:].strip() if h.lower().startswith("bearer ") else None
+
+
+def current_user(request: Request) -> dict | None:
+    return billing.user_from_token(_token(request))
+
+
+def require_user(request: Request) -> dict:
+    u = current_user(request)
+    if not u:
+        raise HTTPException(401, "Please log in.")
+    return u
+
+
+def is_paid(request: Request) -> bool:
+    """Paid plan, or the scheduled job (X-Sync-Token) that logs the daily estimate."""
+    token = os.environ.get("IHSG_SYNC_TOKEN")
+    if token and request.headers.get("x-sync-token") == token:
+        return True
+    return billing.entitlement(current_user(request))["paid"]
+
+
+def bill(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except billing.AuthError as e:
+        raise HTTPException(401, str(e)) from e
+    except billing.BillingError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+def gate(request: Request, est: dict) -> dict:
+    """Free plan: estimates of a session that has not opened yet (before 09:00 WIB) are locked."""
+    if is_paid(request) or billing.session_opened(est["target_date"]):
+        return est
+    return billing.locked_estimate(est)
+
+
 class SimulateRequest(BaseModel):
     date: str | None = Field(None, description="IHSG session (YYYY-MM-DD); default = latest in data")
     model: str | None = None
@@ -136,16 +180,18 @@ def sessions(limit: int = Query(60, ge=1, le=500)):
 
 
 @app.get("/api/estimate")
-def estimate(date: str | None = None, model: str | None = None):
-    """Replay: estimate for a past (or next) IHSG session using only data known before 09:00 WIB."""
-    return run(store().estimate, date, model)
+def estimate(request: Request, date: str | None = None, model: str | None = None):
+    """Replay: estimate for a past (or next) IHSG session using only data known before 09:00 WIB.
+    Sessions that have not opened yet need a paid plan (free users get {"locked": true})."""
+    return gate(request, run(store().estimate, date, model))
 
 
 @app.post("/api/estimate/live")
-def estimate_live(model: str | None = None, force: bool = False):
-    """Fetch the latest prices with yfinance and estimate the next IHSG session (cached 10 minutes)."""
+def estimate_live(request: Request, model: str | None = None, force: bool = False):
+    """Fetch the latest prices with yfinance and estimate the next IHSG session (cached 10 minutes).
+    The estimate is always computed and logged; free users receive {"locked": true} until 09:00 WIB."""
     try:
-        return store().live(model, force)
+        return gate(request, store().live(model, force))
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     except Exception as e:  # noqa: BLE001 - network / data provider problems
@@ -153,7 +199,10 @@ def estimate_live(model: str | None = None, force: bool = False):
 
 
 @app.post("/api/simulate")
-def simulate(req: SimulateRequest):
+def simulate(req: SimulateRequest, request: Request):
+    """Scenario simulator (paid plans)."""
+    if not is_paid(request):
+        raise HTTPException(402, "The scenario simulator is part of the Individual and Corporate plans.")
     return run(store().simulate, req.date, req.model, req.overrides)
 
 
@@ -181,8 +230,9 @@ def data_quality():
 
 
 @app.get("/api/history")
-def history():
-    return store().history()
+def history(request: Request):
+    h = store().history()
+    return h if is_paid(request) else billing.redact_history(h)
 
 
 @app.post("/api/history/sync")
@@ -207,3 +257,91 @@ def reload():
     except ArtifactsMissing as e:
         raise HTTPException(503, str(e)) from e
     return {"status": "reloaded", "champion": STATE["store"].champion}
+
+
+# ---------------------------------------------------------------------------
+# accounts and subscriptions (see billing.py)
+# ---------------------------------------------------------------------------
+class RegisterRequest(BaseModel):
+    email: str
+    password: str
+    name: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class CheckoutRequest(BaseModel):
+    plan: Literal["individual", "corporate"]
+    seats: int = 0
+    org_name: str = ""
+
+
+class PayRequest(BaseModel):
+    method: Literal["card", "fpx", "ewallet"]
+
+
+class CancelRequest(BaseModel):
+    resume: bool = False
+
+
+class MemberRequest(BaseModel):
+    email: str
+
+
+def _meta() -> dict:
+    return STATE["store"].meta if "store" in STATE else {}
+
+
+@app.post("/api/auth/register")
+def auth_register(req: RegisterRequest):
+    return bill(billing.register, req.email, req.password, req.name)
+
+
+@app.post("/api/auth/login")
+def auth_login(req: LoginRequest):
+    return bill(billing.login, req.email, req.password)
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    """Profile, plan in force, own subscription, company (for owners) and payment history."""
+    return billing.account(require_user(request))
+
+
+@app.get("/api/billing/plans")
+def billing_plans():
+    return billing.plan_catalogue(_meta())
+
+
+@app.post("/api/billing/checkout")
+def billing_checkout(req: CheckoutRequest, request: Request):
+    return bill(billing.create_checkout, require_user(request), req.plan, req.seats, req.org_name, _meta())
+
+
+@app.get("/api/billing/checkout/{payment_id}")
+def billing_checkout_get(payment_id: str, request: Request):
+    return bill(billing.get_payment, require_user(request), payment_id)
+
+
+@app.post("/api/billing/checkout/{payment_id}/pay")
+def billing_pay(payment_id: str, req: PayRequest, request: Request):
+    """Demo payment (IHSG_PAYMENT_MODE=demo): no money moves; activates the subscription for 30 days."""
+    return bill(billing.confirm_payment, require_user(request), payment_id, req.method)
+
+
+@app.post("/api/billing/cancel")
+def billing_cancel(req: CancelRequest, request: Request):
+    return bill(billing.cancel, require_user(request), req.resume)
+
+
+@app.post("/api/billing/members")
+def billing_add_member(req: MemberRequest, request: Request):
+    return bill(billing.add_member, require_user(request), req.email)
+
+
+@app.delete("/api/billing/members/{email}")
+def billing_remove_member(email: str, request: Request):
+    return bill(billing.remove_member, require_user(request), email)

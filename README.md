@@ -36,6 +36,30 @@ files without that key fall back to the 11 proposal variables, so old artefacts 
 | `GET /api/performance` | scientific metrics, Diebold-Mariano, SHAP |
 | `GET /api/data-quality` | cleaning, leakage tests, **system tests**, extra-data status |
 | `GET /api/history`, `POST /api/history/sync` | forecast log |
+| `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me` | **new:** accounts (token in `Authorization: Bearer …`) |
+| `GET /api/billing/plans` | **new:** Free / Individual / Corporate prices (from `metadata.json -> business`) |
+| `POST /api/billing/checkout`, `GET /api/billing/checkout/{id}`, `POST /api/billing/checkout/{id}/pay` | **new:** order -> payment |
+| `POST /api/billing/cancel` | **new:** stop (or resume, `{"resume": true}`) renewal at period end |
+| `POST /api/billing/members`, `DELETE /api/billing/members/{email}` | **new:** corporate owner adds/removes users (seat limit) |
+
+## Subscriptions (from the supervision: subscription web service, individual & corporate)
+
+| Plan | Price | What it unlocks |
+|---|---|---|
+| Free | RM 0 | the estimate **after** the session opens (09:00 WIB), accuracy, performance, history, data quality |
+| Individual | RM 50 / month | the estimate **before** the open (computed 08:35 WIB), 95% range, SHAP drivers, simulator |
+| Corporate | RM 1,000 + RM 10 per user / month (min. 5 users) | everything in Individual for a whole team; the owner adds remisiers/analysts by email |
+
+How the gate works:
+- `/api/estimate` and `/api/estimate/live` return `{"locked": true, "target_date", "prev_close", "available_at"}` to free users for a session that has not opened yet. The live estimate is still computed and logged, and the reply is HTTP 200, so the GitHub Actions pre-market job keeps working without a token.
+- `/api/simulate` answers HTTP 402 for free users.
+- `/api/history` hides not-yet-opened rows from free users.
+- `X-Sync-Token` (= `IHSG_SYNC_TOKEN`) counts as paid, for scripts.
+- A period is 30 days. Paying again while active adds 30 days. Members of a company get access as long as the company's subscription is active.
+
+Payments: `IHSG_PAYMENT_MODE=demo` (default) simulates the checkout for the prototype: no money moves and no card numbers are collected; each payment gets a `DEMO-YYYYMMDD-XXXXXX` reference. For real payments, replace `billing.confirm_payment` with a call to a Malaysian gateway (Stripe, Billplz, ToyyibPay or iPay88) and mark the payment paid from the gateway's webhook.
+
+Accounts are stored in the same database as the forecast log (tables `users`, `organizations`, `org_members`, `subscriptions`, `payments`). On Render's free plan the disk is wiped on every redeploy, so set `IHSG_DATABASE_URL` to a PostgreSQL database (e.g. Neon or Supabase free tier) or accounts disappear.
 
 ## Environment variables
 
@@ -47,6 +71,9 @@ files without that key fall back to the 11 proposal variables, so old artefacts 
 | `IHSG_CORS_ORIGINS` | `*` | allowed website origins |
 | `IHSG_SYNC_TOKEN` | – | token required by `POST /api/history/sync` |
 | `IHSG_BACKFILL_DAYS` | `30` | how far back missed sessions are filled on start |
+| `IHSG_AUTH_SECRET` | `dev-secret-change-me` | **set a long random string in production**: signs login tokens |
+| `IHSG_TOKEN_DAYS` | `30` | how long a login stays valid |
+| `IHSG_PAYMENT_MODE` | `demo` | simulated checkout (see Subscriptions) |
 | `PYTHON_VERSION` (Render) | `3.12.8` | must match the pinned library versions |
 
 Library versions in `requirements.txt` must match `metadata.json -> versions` (the Colab runtime),
