@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import billing
+from . import billing, news
 from .service import ArtifactsMissing, Store
 
 logging.basicConfig(level=logging.INFO)
@@ -216,6 +216,14 @@ def accuracy():
     """Accuracy in plain language: direction, inside-range, error in points, strong signals,
     ablation (extra variables), classification comparison, theoretical back-test."""
     return store().accuracy()
+
+
+@app.get("/api/news")
+def news_feed(limit: int = Query(30, ge=1, le=100), since: str | None = None, until: str | None = None,
+              topic: str | None = None, force: bool = False):
+    """Indonesian market headlines from public RSS feeds, tagged by topic and headline tone (cached 15 min).
+    since/until (ISO time) select the news between the previous close and the opening of a session."""
+    return news.get(limit=limit, since=since, until=until, topic=topic, force=force)
 
 
 @app.get("/api/business")

@@ -37,6 +37,7 @@ files without that key fall back to the 11 proposal variables, so old artefacts 
 | `GET /api/data-quality` | cleaning, leakage tests, **system tests**, extra-data status |
 | `GET /api/history`, `POST /api/history/sync` | forecast log |
 | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me` | **new:** accounts (token in `Authorization: Bearer …`) |
+| `GET /api/news?since=&until=&topic=&limit=` | **new:** Indonesian market headlines (Google News, CNBC Indonesia, ANTARA RSS), tagged by topic and headline tone, cached 15 min |
 | `GET /api/billing/plans` | **new:** Free / Individual / Corporate prices (from `metadata.json -> business`) |
 | `POST /api/billing/checkout`, `GET /api/billing/checkout/{id}`, `POST /api/billing/checkout/{id}/pay` | **new:** order -> payment |
 | `POST /api/billing/cancel` | **new:** stop (or resume, `{"resume": true}`) renewal at period end |
@@ -74,6 +75,8 @@ Accounts are stored in the same database as the forecast log (tables `users`, `o
 | `IHSG_AUTH_SECRET` | `dev-secret-change-me` | **set a long random string in production**: signs login tokens |
 | `IHSG_TOKEN_DAYS` | `30` | how long a login stays valid |
 | `IHSG_PAYMENT_MODE` | `demo` | simulated checkout (see Subscriptions) |
+| `IHSG_NEWS_FEEDS` | Google News (IHSG, bursa), CNBC Indonesia Market, ANTARA Bursa | news RSS feeds, `Name|https://url;Name|https://url` |
+| `IHSG_NEWS_CACHE_SECONDS` | `900` | how long the news list is cached |
 | `PYTHON_VERSION` (Render) | `3.12.8` | must match the pinned library versions |
 
 Library versions in `requirements.txt` must match `metadata.json -> versions` (the Colab runtime),

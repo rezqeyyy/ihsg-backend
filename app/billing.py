@@ -522,7 +522,7 @@ def session_opened(target_date: str) -> bool:
 def locked_estimate(est: dict) -> dict:
     """What a free user receives for a session that has not opened yet: no numbers, only the schedule."""
     return {"locked": True, "mode": est.get("mode"), "target_date": est["target_date"],
-            "prev_close": est.get("prev_close"), "available_at": f"{est['target_date']}T09:00:00+07:00",
+            "prev_close": est.get("prev_close"), "prev_close_date": est.get("prev_close_date"), "available_at": f"{est['target_date']}T09:00:00+07:00",
             "required_plan": "individual"}
 
 
