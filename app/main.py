@@ -14,6 +14,7 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -32,14 +33,21 @@ def _sync_in_background():
     import threading
 
     def job():
+        STATE["store"].warm_up()   # memory caches first: pages answer at once even while prices download
         try:
             # IHSG_BACKFILL_DAYS: how far back missing sessions are filled in (default 30 days;
             # set e.g. 300 once to fill the whole period after the training data, then remove it)
             days = int(os.environ.get("IHSG_BACKFILL_DAYS", "30"))
-            log.info("history sync: %s", STATE["store"].sync_history(days))
+            if os.environ.get("IHSG_SYNC_ON_START", "1") != "0":
+                log.info("history sync: %s", STATE["store"].sync_history(days))
         except Exception:  # noqa: BLE001 - no internet / Yahoo down: try again next time
             log.warning("history sync failed\n%s", traceback.format_exc())
-    if "store" in STATE and os.environ.get("IHSG_SYNC_ON_START", "1") != "0":
+        try:   # the live estimate is ready before the first visitor asks for it
+            STATE["store"].live()
+            STATE["store"].warm_up()
+        except Exception:  # noqa: BLE001
+            log.warning("live warm-up failed\n%s", traceback.format_exc())
+    if "store" in STATE:
         threading.Thread(target=job, daemon=True).start()
 
 
@@ -84,6 +92,8 @@ async def catch_errors(request: Request, call_next):
 #   IHSG_CORS_ORIGINS      comma-separated origins, default "*" = any website (public read-only API, no cookies)
 #   IHSG_CORS_ORIGIN_REGEX optional pattern, e.g. "https://.*\.vercel\.app" for all Vercel preview URLs
 _origins = [o.strip().rstrip("/") for o in os.environ.get("IHSG_CORS_ORIGINS", "*").split(",") if o.strip()]
+# gzip: the JSON answers (estimate timeline, performance series, history) shrink 5-10x on the way to the browser
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,

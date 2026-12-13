@@ -81,3 +81,17 @@ Accounts are stored in the same database as the forecast log (tables `users`, `o
 
 Library versions in `requirements.txt` must match `metadata.json -> versions` (the Colab runtime),
 otherwise the joblib models may not load.
+
+## Speed
+
+- On start (also when Render wakes the server) a background thread fills the memory caches (metadata, accuracy,
+  performance, data quality, business, latest replay), syncs the history and computes the live estimate, so the
+  first visitors do not wait for it.
+- Report CSVs are read once; answers built only from the artefacts are kept in memory until `POST /api/reload`.
+- `POST /api/estimate/live` is stale-while-revalidate: a cached estimate older than `IHSG_LIVE_CACHE_SECONDS`
+  (600) for the same session is returned at once with `"refreshing": true` while new prices download in the
+  background; `force=true` (the 08:40 WIB job) still waits for fresh prices.
+- Responses are gzip-compressed (performance 143 KB -> 38 KB).
+- The free Render instance sleeps after 15 idle minutes; `.github/workflows/keepalive.yml` in the frontend
+  repository pings `/api/health` every 10 minutes between 06:00 and 24:00 WIB.
+

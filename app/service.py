@@ -100,6 +100,11 @@ class Store:
 
     # ------------------------------------------------------------------ load
     def reload(self):
+        self.__dict__.pop("_reports", None)
+        self.__dict__.pop("_static", None)
+        return self._reload()
+
+    def _reload(self):
         # tolerate one extra folder level, e.g. artifacts/ihsg_opening_estimator/metadata.json
         # (what you get when extracting the Google Drive download as a folder)
         if not (self.dir / "metadata.json").exists():
@@ -180,8 +185,21 @@ class Store:
         self._rebuild()
 
     def report(self, name: str) -> pd.DataFrame | None:
-        p = self.dir / "reports" / name
-        return pd.read_csv(p) if p.exists() else None
+        """Report CSVs from the notebook never change while the server runs: read each once."""
+        cache = self.__dict__.setdefault("_reports", {})
+        if name not in cache:
+            p = self.dir / "reports" / name
+            cache[name] = pd.read_csv(p) if p.exists() else None
+        df = cache[name]
+        return None if df is None else df.copy()
+
+    def _memo(self, key, fn):
+        """Answers built only from the artefacts (performance, accuracy, business, data quality) are the same
+        for every visitor until /api/reload: build them once and serve them from memory."""
+        cache = self.__dict__.setdefault("_static", {})
+        if key not in cache:
+            cache[key] = fn()
+        return cache[key]
 
     def _model(self, name: str | None):
         name = name or self.champion
@@ -292,11 +310,50 @@ class Store:
         return self._replay_cache[key]
 
     def live(self, model: str | None = None, force: bool = False) -> dict:
-        """Latest yfinance bars merged with the CSV history -> next IHSG session."""
+        """Latest yfinance bars merged with the CSV history -> next IHSG session.
+
+        Fast path for visitors (stale-while-revalidate): a cached estimate younger than LIVE_CACHE_SECONDS is
+        returned as is; an older one for the SAME target session is returned at once with "refreshing": true
+        while a background thread downloads new prices. Only the first request after a start, a new target
+        session or force=true (the 08:40 WIB scheduler) waits for the download."""
         name, m = self._model(model)
         hit = self._live_cache.get(name)
-        if hit and not force and time.time() - hit[0] < LIVE_CACHE_SECONDS:
-            return hit[1]
+        if hit and not force:
+            if time.time() - hit[0] < LIVE_CACHE_SECONDS:
+                return hit[1]
+            if hit[1].get("target_date") == core.next_session_date().strftime("%Y-%m-%d"):
+                self._refresh_live_in_background(name)
+                return {**hit[1], "refreshing": True}
+        return self._compute_live(name, m)
+
+    def _refresh_live_in_background(self, name: str):
+        busy = self.__dict__.setdefault("_live_busy", set())
+        if name in busy:
+            return
+        busy.add(name)
+
+        def job():
+            try:
+                self._compute_live(name, self.models[name])
+            except Exception:  # noqa: BLE001 - keep serving the cached estimate
+                pass
+            finally:
+                busy.discard(name)
+        threading.Thread(target=job, daemon=True).start()
+
+    def warm_up(self):
+        """Fill the memory caches after a start so the first visitors do not wait (run in a thread)."""
+        for fn in (self.info, self.accuracy, self.business, self.data_quality, lambda: self.performance("A"),
+                   lambda: self.sessions(60), self._backtest_cached, lambda: self.estimate(None, None)):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 - a missing report must not stop the rest
+                pass
+
+    def _backtest_cached(self):
+        return self._memo("backtest", self._backtest)
+
+    def _compute_live(self, name: str, m) -> dict:
         with self._lock:
             frames = core.refresh_with_yfinance(self.frames)
             # live_fallback exists only in newer versions of ihsg_core.py; pass it when supported
@@ -347,6 +404,9 @@ class Store:
 
     # ---------------------------------------------------------- performance
     def performance(self, config: str = "A") -> dict:
+        return self._memo(("performance", config), lambda: self._performance(config))
+
+    def _performance(self, config: str = "A") -> dict:
         m, dm, iv = (self.report(n) for n in ("metrics_all_configs.csv", "diebold_mariano.csv",
                                              "prediction_interval_coverage.csv"))
         gi, fi = self.report("feature_group_importance.csv"), self.report("feature_importance.csv")
@@ -367,6 +427,9 @@ class Store:
 
     # ------------------------------------------------------------- accuracy
     def accuracy(self) -> dict:
+        return self._memo("accuracy", self._accuracy)
+
+    def _accuracy(self) -> dict:
         """Plain-language accuracy (notebook Sections 2c and 5b-5e)."""
         acc = self.report("accuracy_summary.csv")
         if acc is not None and acc.columns[0].startswith("Unnamed"):
@@ -385,6 +448,9 @@ class Store:
 
     # ------------------------------------------------------------- business
     def business(self) -> dict:
+        return self._memo("business", self._business)
+
+    def _business(self) -> dict:
         """Pricing tiers and the 3-year projection (notebook Section 8c; planning assumptions)."""
         return {"pricing": frame_records(self.report("business_pricing.csv")),
                 "projection": frame_records(self.report("business_projection.csv")),
@@ -393,6 +459,9 @@ class Store:
 
     # --------------------------------------------------------- data quality
     def data_quality(self) -> dict:
+        return self._memo("data_quality", self._data_quality)
+
+    def _data_quality(self) -> dict:
         names = {"table_3_2": "table_3_2_flagged_share.csv", "raw_quality": "cleaning_0_raw_quality.csv",
                  "cleaning_log": "cleaning_1_log.csv", "quality_flags": "cleaning_2_quality_flags.csv",
                  "missing_after_alignment": "cleaning_3_missing_after_alignment.csv",
@@ -446,6 +515,10 @@ class Store:
     # -------------------------------------------------------------- history
     def history(self) -> dict:
         log = read_log()
+        return {"live_log": log, "live_summary": summarise_log(log), "backtest": self._memo("backtest", self._backtest),
+                "champion": self.meta["champion"], "persistent": _PG}
+
+    def _backtest(self) -> list:
         backtest = []
         tp = self.report("test_predictions_configA.csv")
         if tp is not None and self.meta["champion"] in tp.columns:
@@ -457,8 +530,7 @@ class Store:
             tp["da_20"] = tp["hit"].rolling(20, min_periods=10).mean()
             backtest = clean_json(tp[["Date", "y", c, "mae_20", "da_20"]]
                                   .rename(columns={"Date": "date", c: "y_hat"}).to_dict(orient="records"))
-        return {"live_log": log, "live_summary": summarise_log(log), "backtest": backtest,
-                "champion": self.meta["champion"], "persistent": _PG}
+        return backtest
 
 
 # ---------------------------------------------------------------------------
